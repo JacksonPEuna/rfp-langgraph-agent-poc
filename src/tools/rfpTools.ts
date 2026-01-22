@@ -1,249 +1,360 @@
 /**
  * RFP Agent Tools
  *
- * These tools allow the agent to interact with the RFP database and
- * submit recommendations. The agent decides which tools to call and when,
- * demonstrating agentic behavior vs. a simple prompt-based approach.
+ * Tools for the orchestrator and section agents to interact with
+ * the RFP database and submit analysis results.
  */
 
 import { tool } from "@langchain/core/tools";
 import { z } from "zod";
-import {
-  fetchRfpById,
-  fetchRfpSection,
-  getRfpMetadata,
-  listAvailableRfps,
-  type RfpDocument,
-  type RfpSection,
-  type SectionRecommendation,
-} from "../database/mockRfp.js";
+import { fetchRfpById, listAvailableRfps } from "../database/mockRfp.js";
+import type { RfpGlobalContext, SectionReview, CrossSectionIssue } from "../agent/state.js";
 
-// Store for recommendations (in production, this would be a database)
-const recommendationsStore: Map<string, SectionRecommendation[]> = new Map();
+// In-memory stores (in production, these would be database tables)
+let globalContextStore: RfpGlobalContext | null = null;
+let sectionReviewsStore: Record<string, SectionReview> = {};
+let crossSectionIssuesStore: CrossSectionIssue[] = [];
 
 /**
- * Tool: Get RFP Document
- * Fetches the complete RFP document including all sections
+ * Tool: Load Full RFP Document
+ * Used by orchestrator to load the complete RFP and establish global context
  */
-export const getRfpDocumentTool = tool(
+export const loadFullRfpTool = tool(
   async ({ rfpId }: { rfpId: string }): Promise<string> => {
     const rfp = fetchRfpById(rfpId);
 
     if (!rfp) {
-      const available = listAvailableRfps();
       return JSON.stringify({
-        error: `RFP with ID '${rfpId}' not found`,
-        availableRfps: available,
+        success: false,
+        error: `RFP '${rfpId}' not found`,
+        availableRfps: listAvailableRfps(),
       });
     }
 
+    // Build initial global context
+    const context: RfpGlobalContext = {
+      rfpId: rfp.id,
+      title: rfp.title,
+      agency: rfp.agency,
+      deadline: rfp.deadline,
+      estimatedValue: rfp.estimatedValue,
+      sections: rfp.sections.map((s) => ({
+        id: s.id,
+        title: s.title,
+        content: s.content,
+        order: s.order,
+      })),
+      sectionDependencies: [],
+      baselines: {
+        expectedTeamSize: "",
+        expectedTimeline: "",
+        expectedBudgetRange: rfp.estimatedValue,
+        keyRequirements: [],
+        complianceNeeds: [],
+      },
+    };
+
+    globalContextStore = context;
+
     return JSON.stringify({
       success: true,
-      document: {
+      message: "RFP loaded successfully",
+      rfp: {
         id: rfp.id,
         title: rfp.title,
         agency: rfp.agency,
         deadline: rfp.deadline,
         estimatedValue: rfp.estimatedValue,
-        status: rfp.status,
-        totalSections: rfp.sections.length,
+        sectionCount: rfp.sections.length,
         sections: rfp.sections.map((s) => ({
           id: s.id,
           title: s.title,
           order: s.order,
-          contentPreview: s.content.substring(0, 100) + "...",
           wordCount: s.content.split(/\s+/).length,
+          content: s.content,
         })),
       },
     });
   },
   {
-    name: "getRfpDocument",
+    name: "loadFullRfp",
     description:
-      "Fetches an RFP document from the database by its ID. Returns document metadata and a list of all sections with previews. Use this first to understand the structure of the RFP before analyzing individual sections.",
-    schema: z.object({
-      rfpId: z.string().describe("The unique identifier of the RFP document (e.g., 'RFP-2024-001')"),
-    }),
-  }
-);
-
-/**
- * Tool: Get RFP Section
- * Fetches a specific section's full content for detailed analysis
- */
-export const getRfpSectionTool = tool(
-  async ({ rfpId, sectionId }: { rfpId: string; sectionId: string }): Promise<string> => {
-    const section = fetchRfpSection(rfpId, sectionId);
-
-    if (!section) {
-      const rfp = fetchRfpById(rfpId);
-      if (!rfp) {
-        return JSON.stringify({ error: `RFP '${rfpId}' not found` });
-      }
-      return JSON.stringify({
-        error: `Section '${sectionId}' not found in RFP '${rfpId}'`,
-        availableSections: rfp.sections.map((s) => s.id),
-      });
-    }
-
-    return JSON.stringify({
-      success: true,
-      section: {
-        id: section.id,
-        title: section.title,
-        order: section.order,
-        content: section.content,
-        wordCount: section.content.split(/\s+/).length,
-      },
-    });
-  },
-  {
-    name: "getRfpSection",
-    description:
-      "Fetches the full content of a specific section from an RFP document. Use this to get detailed content for analysis after identifying which sections need review.",
-    schema: z.object({
-      rfpId: z.string().describe("The unique identifier of the RFP document"),
-      sectionId: z.string().describe("The section identifier (e.g., 'exec-summary', 'tech-approach')"),
-    }),
-  }
-);
-
-/**
- * Tool: Submit Section Recommendation
- * Submits improvement recommendations for a specific RFP section
- */
-export const submitRecommendationTool = tool(
-  async ({
-    rfpId,
-    sectionId,
-    sectionTitle,
-    issues,
-    recommendations,
-    priority,
-    score,
-  }: {
-    rfpId: string;
-    sectionId: string;
-    sectionTitle: string;
-    issues: string[];
-    recommendations: string[];
-    priority: "high" | "medium" | "low";
-    score: number;
-  }): Promise<string> => {
-    const recommendation: SectionRecommendation = {
-      sectionId,
-      sectionTitle,
-      issues,
-      recommendations,
-      priority,
-      score,
-    };
-
-    // Store the recommendation
-    const existing = recommendationsStore.get(rfpId) || [];
-    const filtered = existing.filter((r) => r.sectionId !== sectionId);
-    filtered.push(recommendation);
-    recommendationsStore.set(rfpId, filtered);
-
-    return JSON.stringify({
-      success: true,
-      message: `Recommendation submitted for section '${sectionTitle}'`,
-      recommendation,
-    });
-  },
-  {
-    name: "submitRecommendation",
-    description:
-      "Submits improvement recommendations for a specific RFP section. Call this after analyzing a section to record your findings and suggestions.",
+      "Loads the complete RFP document including all section content. Use this first to understand the full document before analyzing individual sections.",
     schema: z.object({
       rfpId: z.string().describe("The RFP document ID"),
-      sectionId: z.string().describe("The section ID being reviewed"),
-      sectionTitle: z.string().describe("The human-readable section title"),
-      issues: z
-        .array(z.string())
-        .describe("List of specific issues or weaknesses identified in this section"),
-      recommendations: z
-        .array(z.string())
-        .describe("List of specific, actionable recommendations to improve this section"),
-      priority: z
-        .enum(["high", "medium", "low"])
-        .describe("Priority level: high = critical issues, medium = important improvements, low = minor enhancements"),
-      score: z
-        .number()
-        .min(1)
-        .max(10)
-        .describe("Quality score from 1-10, where 10 is excellent and 1 is very poor"),
     }),
   }
 );
 
 /**
- * Tool: Get All Recommendations
- * Retrieves all submitted recommendations for an RFP
+ * Tool: Set RFP Baselines
+ * Used by orchestrator after initial analysis to establish baselines
  */
-export const getAllRecommendationsTool = tool(
-  async ({ rfpId }: { rfpId: string }): Promise<string> => {
-    const recommendations = recommendationsStore.get(rfpId) || [];
-
-    if (recommendations.length === 0) {
-      return JSON.stringify({
-        success: true,
-        message: "No recommendations have been submitted yet for this RFP",
-        recommendations: [],
-      });
+export const setBaselinesTool = tool(
+  async ({
+    expectedTeamSize,
+    expectedTimeline,
+    expectedBudgetRange,
+    keyRequirements,
+    complianceNeeds,
+    sectionDependencies,
+  }: {
+    expectedTeamSize: string;
+    expectedTimeline: string;
+    expectedBudgetRange: string;
+    keyRequirements: string[];
+    complianceNeeds: string[];
+    sectionDependencies: { sectionId: string; dependsOn: string[]; description: string }[];
+  }): Promise<string> => {
+    if (!globalContextStore) {
+      return JSON.stringify({ success: false, error: "No RFP loaded. Call loadFullRfp first." });
     }
 
-    // Calculate overall statistics
-    const avgScore = recommendations.reduce((sum, r) => sum + r.score, 0) / recommendations.length;
-    const highPriority = recommendations.filter((r) => r.priority === "high").length;
-    const mediumPriority = recommendations.filter((r) => r.priority === "medium").length;
-    const lowPriority = recommendations.filter((r) => r.priority === "low").length;
+    globalContextStore.baselines = {
+      expectedTeamSize,
+      expectedTimeline,
+      expectedBudgetRange,
+      keyRequirements,
+      complianceNeeds,
+    };
+    globalContextStore.sectionDependencies = sectionDependencies;
+
+    return JSON.stringify({
+      success: true,
+      message: "Baselines and dependencies established",
+      baselines: globalContextStore.baselines,
+      dependencyCount: sectionDependencies.length,
+    });
+  },
+  {
+    name: "setBaselines",
+    description:
+      "Sets the baseline expectations and section dependencies after analyzing the full RFP. This context will be used by section agents.",
+    schema: z.object({
+      expectedTeamSize: z.string().describe("Expected team size based on project scope"),
+      expectedTimeline: z.string().describe("Expected timeline based on project scope"),
+      expectedBudgetRange: z.string().describe("Expected budget range"),
+      keyRequirements: z.array(z.string()).describe("Key requirements that must be addressed"),
+      complianceNeeds: z.array(z.string()).describe("Compliance requirements identified"),
+      sectionDependencies: z
+        .array(
+          z.object({
+            sectionId: z.string(),
+            dependsOn: z.array(z.string()),
+            description: z.string(),
+          })
+        )
+        .describe("Dependencies between sections"),
+    }),
+  }
+);
+
+/**
+ * Tool: Submit Section Review
+ * Used by section agents to submit their analysis
+ */
+export const submitSectionReviewTool = tool(
+  async ({
+    sectionId,
+    sectionTitle,
+    score,
+    priority,
+    issues,
+    recommendations,
+    crossSectionConcerns,
+  }: {
+    sectionId: string;
+    sectionTitle: string;
+    score: number;
+    priority: "high" | "medium" | "low";
+    issues: string[];
+    recommendations: string[];
+    crossSectionConcerns: string[];
+  }): Promise<string> => {
+    const review: SectionReview = {
+      sectionId,
+      sectionTitle,
+      score,
+      priority,
+      issues,
+      recommendations,
+      crossSectionConcerns,
+      reviewedAt: new Date().toISOString(),
+    };
+
+    sectionReviewsStore[sectionId] = review;
+
+    return JSON.stringify({
+      success: true,
+      message: `Review submitted for '${sectionTitle}'`,
+      review,
+    });
+  },
+  {
+    name: "submitSectionReview",
+    description:
+      "Submits the analysis results for a specific section. Include any concerns about consistency with other sections.",
+    schema: z.object({
+      sectionId: z.string().describe("The section ID"),
+      sectionTitle: z.string().describe("The section title"),
+      score: z.number().min(1).max(10).describe("Quality score 1-10"),
+      priority: z.enum(["high", "medium", "low"]).describe("Priority level for improvements"),
+      issues: z.array(z.string()).describe("Specific issues identified"),
+      recommendations: z.array(z.string()).describe("Actionable recommendations"),
+      crossSectionConcerns: z
+        .array(z.string())
+        .describe("Concerns about consistency with other sections"),
+    }),
+  }
+);
+
+/**
+ * Tool: Submit Cross-Section Issues
+ * Used by integration agent to flag issues spanning multiple sections
+ */
+export const submitCrossSectionIssuesTool = tool(
+  async ({
+    issues,
+  }: {
+    issues: { severity: "critical" | "warning" | "info"; sections: string[]; issue: string; recommendation: string }[];
+  }): Promise<string> => {
+    crossSectionIssuesStore = issues.map((issue, index) => ({
+      id: `cross-${index + 1}`,
+      ...issue,
+    }));
+
+    return JSON.stringify({
+      success: true,
+      message: `Submitted ${issues.length} cross-section issues`,
+      issues: crossSectionIssuesStore,
+    });
+  },
+  {
+    name: "submitCrossSectionIssues",
+    description: "Submits issues that span multiple sections, identified during integration check.",
+    schema: z.object({
+      issues: z
+        .array(
+          z.object({
+            severity: z.enum(["critical", "warning", "info"]),
+            sections: z.array(z.string()).describe("Section IDs involved"),
+            issue: z.string().describe("Description of the inconsistency"),
+            recommendation: z.string().describe("How to resolve it"),
+          })
+        )
+        .describe("Cross-section issues found"),
+    }),
+  }
+);
+
+/**
+ * Tool: Get Global Context
+ * Used by section agents to access shared context
+ */
+export const getGlobalContextTool = tool(
+  async (): Promise<string> => {
+    if (!globalContextStore) {
+      return JSON.stringify({ success: false, error: "No global context available" });
+    }
+
+    return JSON.stringify({
+      success: true,
+      context: globalContextStore,
+    });
+  },
+  {
+    name: "getGlobalContext",
+    description: "Retrieves the global RFP context including baselines and all section content.",
+    schema: z.object({}),
+  }
+);
+
+/**
+ * Tool: Get All Reviews
+ * Used to compile final results
+ */
+export const getAllReviewsTool = tool(
+  async (): Promise<string> => {
+    const reviews = Object.values(sectionReviewsStore);
+
+    if (reviews.length === 0) {
+      return JSON.stringify({ success: true, message: "No reviews submitted yet", reviews: [] });
+    }
+
+    const avgScore = reviews.reduce((sum, r) => sum + r.score, 0) / reviews.length;
+    const highCount = reviews.filter((r) => r.priority === "high").length;
+    const mediumCount = reviews.filter((r) => r.priority === "medium").length;
+    const lowCount = reviews.filter((r) => r.priority === "low").length;
 
     return JSON.stringify({
       success: true,
       summary: {
-        totalSectionsReviewed: recommendations.length,
+        sectionsReviewed: reviews.length,
         averageScore: avgScore.toFixed(1),
-        priorityBreakdown: {
-          high: highPriority,
-          medium: mediumPriority,
-          low: lowPriority,
-        },
+        highPriority: highCount,
+        mediumPriority: mediumCount,
+        lowPriority: lowCount,
+        totalIssues: reviews.reduce((sum, r) => sum + r.issues.length, 0),
       },
-      recommendations: recommendations.sort((a, b) => {
-        const priorityOrder = { high: 0, medium: 1, low: 2 };
-        return priorityOrder[a.priority] - priorityOrder[b.priority];
+      reviews: reviews.sort((a, b) => {
+        const order = { high: 0, medium: 1, low: 2 };
+        return order[a.priority] - order[b.priority];
       }),
+      crossSectionIssues: crossSectionIssuesStore,
     });
   },
   {
-    name: "getAllRecommendations",
-    description:
-      "Retrieves all submitted recommendations for an RFP, including summary statistics. Use this to compile the final report after reviewing all sections.",
-    schema: z.object({
-      rfpId: z.string().describe("The RFP document ID"),
-    }),
+    name: "getAllReviews",
+    description: "Retrieves all section reviews and cross-section issues for final compilation.",
+    schema: z.object({}),
   }
 );
 
-// Export all tools as an array for easy registration with the agent
-export const rfpTools = [
-  getRfpDocumentTool,
-  getRfpSectionTool,
-  submitRecommendationTool,
-  getAllRecommendationsTool,
+// Export tools grouped by agent type
+export const orchestratorTools = [loadFullRfpTool, setBaselinesTool, getGlobalContextTool, getAllReviewsTool];
+
+export const sectionAgentTools = [getGlobalContextTool, submitSectionReviewTool];
+
+export const integrationAgentTools = [getGlobalContextTool, getAllReviewsTool, submitCrossSectionIssuesTool];
+
+export const allTools = [
+  loadFullRfpTool,
+  setBaselinesTool,
+  getGlobalContextTool,
+  submitSectionReviewTool,
+  submitCrossSectionIssuesTool,
+  getAllReviewsTool,
 ];
 
-// Helper to clear recommendations (useful for testing)
-export function clearRecommendations(rfpId?: string): void {
-  if (rfpId) {
-    recommendationsStore.delete(rfpId);
-  } else {
-    recommendationsStore.clear();
-  }
+// Helper functions for external access
+export function getStoredContext(): RfpGlobalContext | null {
+  return globalContextStore;
 }
 
-// Helper to get recommendations directly (for displaying results)
-export function getStoredRecommendations(rfpId: string): SectionRecommendation[] {
-  return recommendationsStore.get(rfpId) || [];
+export function getStoredReviews(): Record<string, SectionReview> {
+  return sectionReviewsStore;
+}
+
+export function getStoredCrossSectionIssues(): CrossSectionIssue[] {
+  return crossSectionIssuesStore;
+}
+
+export function clearAllStores(): void {
+  globalContextStore = null;
+  sectionReviewsStore = {};
+  crossSectionIssuesStore = [];
+}
+
+export function updateSectionContent(sectionId: string, newContent: string): boolean {
+  if (!globalContextStore) return false;
+
+  const section = globalContextStore.sections.find((s) => s.id === sectionId);
+  if (!section) return false;
+
+  section.content = newContent;
+
+  // Mark the section review as stale by removing it
+  delete sectionReviewsStore[sectionId];
+
+  return true;
 }

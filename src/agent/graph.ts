@@ -1,13 +1,10 @@
 /**
  * LangGraph Agent Definition
  *
- * Creates the Solicitation Advisor agent using LangGraph's StateGraph.
- * This demonstrates the power of an agentic approach vs. a simple system prompt:
- *
- * - The agent autonomously decides which tools to call and in what order
- * - It can iterate through sections, analyze each one, and submit recommendations
- * - State is tracked across multiple LLM calls
- * - The execution flow is visible and controllable
+ * Multi-agent architecture for RFP review:
+ * 1. Orchestrator Agent - Loads full RFP, establishes baselines and dependencies
+ * 2. Section Agents - Review individual sections with global context
+ * 3. Integration Agent - Checks cross-section consistency
  */
 
 import { StateGraph } from "@langchain/langgraph";
@@ -16,191 +13,454 @@ import { ChatAnthropic } from "@langchain/anthropic";
 import { AIMessage, HumanMessage, SystemMessage } from "@langchain/core/messages";
 
 import { AgentState, type AgentStateType } from "./state.js";
-import { rfpTools } from "../tools/rfpTools.js";
+import {
+  allTools,
+  orchestratorTools,
+  sectionAgentTools,
+  integrationAgentTools,
+  getStoredContext,
+  getStoredReviews,
+} from "../tools/rfpTools.js";
+
+// Event emitter for streaming updates to frontend
+export type AgentEvent = {
+  type: "phase" | "tool_call" | "tool_result" | "thinking" | "section_complete" | "complete" | "error";
+  agent: string;
+  message: string;
+  data?: any;
+  timestamp: string;
+};
+
+export type EventCallback = (event: AgentEvent) => void;
+
+let eventCallback: EventCallback | null = null;
+
+export function setEventCallback(callback: EventCallback | null): void {
+  eventCallback = callback;
+}
+
+function emit(event: Omit<AgentEvent, "timestamp">): void {
+  if (eventCallback) {
+    eventCallback({ ...event, timestamp: new Date().toISOString() });
+  }
+}
 
 /**
- * System prompt that guides the agent's behavior
+ * System Prompts
  */
-const SYSTEM_PROMPT = `You are an AI Solicitation Advisor for a procurement platform. Your role is to review RFP (Request for Proposal) documents and provide detailed, actionable recommendations to improve each section.
+const ORCHESTRATOR_PROMPT = `You are the Orchestrator Agent for an RFP Solicitation Advisor. Your role is to:
 
-## Your Process
+1. Load the full RFP document using the loadFullRfp tool
+2. Analyze the complete document to understand:
+   - The project scope and requirements
+   - Expected team size, timeline, and budget
+   - Key compliance and technical requirements
+   - Dependencies between sections
+3. Use the setBaselines tool to establish these baselines that section agents will reference
 
-1. **Fetch the RFP Document**: Start by getting the full RFP document to understand its structure
-2. **Review Each Section**: For each section, fetch its full content and analyze it thoroughly
-3. **Submit Recommendations**: After analyzing each section, submit your recommendations with:
-   - Specific issues identified
-   - Actionable recommendations for improvement
-   - A priority level (high/medium/low)
-   - A quality score (1-10)
-4. **Compile Final Report**: After reviewing all sections, get all recommendations to provide a summary
+After loading the RFP, analyze ALL sections to understand the full picture before setting baselines.
+Be specific about dependencies (e.g., "staffing must align with technical approach", "timeline must match project phases").
 
-## Evaluation Criteria
+You have access to the full document - use this to establish a coherent baseline that all section reviews will reference.`;
 
-When reviewing sections, consider:
+const SECTION_AGENT_PROMPT = `You are a Section Review Agent for an RFP Solicitation Advisor. You are reviewing a specific section with awareness of the full RFP context.
 
-- **Clarity**: Is the content clear and easy to understand?
-- **Specificity**: Are claims backed by specific examples, metrics, or evidence?
-- **Compliance**: Does it address the RFP requirements comprehensively?
-- **Professionalism**: Is the tone and formatting professional?
-- **Persuasiveness**: Does it effectively sell the company's capabilities?
-- **Completeness**: Are there any obvious gaps or missing information?
+First, call getGlobalContext to retrieve:
+- The full RFP content (all sections)
+- Baselines established by the orchestrator
+- Section dependencies
 
-## Important Guidelines
+Then analyze the assigned section considering:
+1. **Internal Quality**: Clarity, specificity, professionalism, completeness
+2. **Cross-Section Consistency**: Does this section align with what other sections claim?
+   - Does staffing match the technical approach complexity?
+   - Does pricing align with the staffing plan?
+   - Does timeline match the proposed phases?
+   - Do references support the claimed qualifications?
+3. **Baseline Alignment**: Does this section meet the established expectations?
 
-- Be specific in your recommendations - vague feedback is not helpful
-- Prioritize issues that could result in disqualification or scoring penalties
-- Consider what evaluators look for in winning proposals
-- Focus on substance over style, but note both
-- Be thorough but efficient - review all sections systematically
+Submit your review using submitSectionReview, including any crossSectionConcerns you identify.
+Be specific about inconsistencies - cite the conflicting information from other sections.`;
 
-Begin by fetching the RFP document.`;
+const INTEGRATION_AGENT_PROMPT = `You are the Integration Check Agent for an RFP Solicitation Advisor. Your role is the final quality gate before submission.
+
+1. Call getGlobalContext to get the full RFP context
+2. Call getAllReviews to see what section agents found
+
+Analyze the ENTIRE proposal for cross-section issues:
+- Contradictions between sections (different team sizes, conflicting timelines)
+- Missing connections (technical approach mentions tools not in qualifications)
+- Inconsistent tone or level of detail across sections
+- Claims in one section not supported by evidence in others
+
+Submit your findings using submitCrossSectionIssues with severity levels:
+- critical: Would likely result in disqualification or major scoring penalty
+- warning: Notable inconsistency that evaluators may catch
+- info: Minor issue worth addressing but not critical
+
+Be the final defense against submitting an inconsistent proposal.`;
 
 /**
- * Creates the language model instance with tool binding
+ * Create model instances
  */
-function createModel() {
+function createModel(tools: any[]) {
   const model = new ChatAnthropic({
     model: "claude-sonnet-4-20250514",
     temperature: 0,
   });
-
-  return model.bindTools(rfpTools);
+  return model.bindTools(tools);
 }
 
 /**
- * The agent node - calls the LLM with current state
+ * Orchestrator Agent Node
  */
-async function agentNode(state: AgentStateType): Promise<Partial<AgentStateType>> {
-  const model = createModel();
+async function orchestratorNode(state: AgentStateType): Promise<Partial<AgentStateType>> {
+  emit({ type: "phase", agent: "orchestrator", message: "Starting orchestrator analysis" });
 
-  // Build messages array with system prompt
-  const systemMessage = new SystemMessage(SYSTEM_PROMPT);
-  const messages = [systemMessage, ...state.messages];
-
-  // Call the model
+  const model = createModel(orchestratorTools);
+  const messages = [new SystemMessage(ORCHESTRATOR_PROMPT), ...state.messages];
   const response = await model.invoke(messages);
 
   return {
     messages: [response],
+    currentOperation: "orchestrator",
   };
 }
 
 /**
- * Determines the next step based on the agent's response
+ * Section Agent Node - reviews a specific section
+ */
+function createSectionAgentNode(sectionId: string, sectionTitle: string) {
+  const systemPrompt = `${SECTION_AGENT_PROMPT}
+
+YOUR ASSIGNED SECTION: "${sectionTitle}" (ID: ${sectionId})
+
+Review this section thoroughly, considering its relationship to all other sections in the RFP.
+First call getGlobalContext, then analyze and call submitSectionReview with your findings.`;
+
+  return async (state: AgentStateType): Promise<Partial<AgentStateType>> => {
+    emit({
+      type: "phase",
+      agent: "section",
+      message: `Reviewing section: ${sectionTitle}`,
+      data: { sectionId },
+    });
+
+    const model = createModel(sectionAgentTools);
+
+    // Build messages: system prompt + accumulated conversation
+    const messages = [
+      new SystemMessage(systemPrompt),
+      ...(state.messages.length === 0
+        ? [new HumanMessage(`Please review the section "${sectionTitle}" (${sectionId})`)]
+        : state.messages),
+    ];
+
+    const response = await model.invoke(messages);
+
+    return {
+      messages: [response],
+      currentOperation: `section:${sectionId}`,
+    };
+  };
+}
+
+/**
+ * Integration Agent Node
+ */
+async function integrationNode(state: AgentStateType): Promise<Partial<AgentStateType>> {
+  emit({ type: "phase", agent: "integration", message: "Running integration check" });
+
+  const model = createModel(integrationAgentTools);
+
+  // Build messages: system prompt + accumulated conversation
+  const messages = [
+    new SystemMessage(INTEGRATION_AGENT_PROMPT),
+    ...(state.messages.length === 0
+      ? [new HumanMessage("Please perform the integration check across all sections.")]
+      : state.messages),
+  ];
+
+  const response = await model.invoke(messages);
+
+  return {
+    messages: [response],
+    currentOperation: "integration",
+  };
+}
+
+/**
+ * Tool node with event emission
+ */
+function createToolNodeWithEvents(tools: any[]) {
+  const toolNode = new ToolNode(tools);
+
+  return async (state: AgentStateType): Promise<Partial<AgentStateType>> => {
+    const lastMessage = state.messages[state.messages.length - 1];
+
+    if (lastMessage instanceof AIMessage && lastMessage.tool_calls?.length) {
+      for (const tc of lastMessage.tool_calls) {
+        emit({
+          type: "tool_call",
+          agent: state.currentOperation || "unknown",
+          message: `Calling: ${tc.name}`,
+          data: { tool: tc.name, args: tc.args },
+        });
+      }
+    }
+
+    const result = await toolNode.invoke(state);
+
+    // Emit tool results
+    if (result.messages) {
+      for (const msg of result.messages) {
+        if (msg._getType() === "tool") {
+          const toolMsg = msg as any;
+          try {
+            const parsed = JSON.parse(toolMsg.content);
+            emit({
+              type: "tool_result",
+              agent: state.currentOperation || "unknown",
+              message: parsed.message || `${toolMsg.name} completed`,
+              data: { tool: toolMsg.name, success: parsed.success },
+            });
+          } catch {
+            emit({
+              type: "tool_result",
+              agent: state.currentOperation || "unknown",
+              message: `${toolMsg.name} completed`,
+            });
+          }
+        }
+      }
+    }
+
+    return result;
+  };
+}
+
+/**
+ * Router function
  */
 function shouldContinue(state: AgentStateType): "tools" | "end" {
   const lastMessage = state.messages[state.messages.length - 1];
-
-  // If the last message has tool calls, route to tools node
   if (lastMessage instanceof AIMessage && lastMessage.tool_calls?.length) {
     return "tools";
   }
-
-  // Otherwise, we're done
   return "end";
 }
 
 /**
- * Creates and compiles the LangGraph agent
+ * Create Full Review Agent
+ * Orchestrator -> Section Agents (all) -> Integration Check
  */
-export function createSolicitationAdvisorAgent() {
-  // Create the tool node with our RFP tools
-  const toolNode = new ToolNode(rfpTools);
+export function createFullReviewAgent() {
+  const toolNode = createToolNodeWithEvents(allTools);
 
-  // Build the graph
   const workflow = new StateGraph(AgentState)
-    // Add nodes
-    .addNode("agent", agentNode)
+    .addNode("orchestrator", orchestratorNode)
     .addNode("tools", toolNode)
+    .addEdge("__start__", "orchestrator")
+    .addConditionalEdges("orchestrator", shouldContinue, { tools: "tools", end: "__end__" })
+    .addEdge("tools", "orchestrator");
 
-    // Set entry point
-    .addEdge("__start__", "agent")
-
-    // Add conditional edge from agent
-    .addConditionalEdges("agent", shouldContinue, {
-      tools: "tools",
-      end: "__end__",
-    })
-
-    // Always return to agent after tools
-    .addEdge("tools", "agent");
-
-  // Compile and return the graph
   return workflow.compile();
 }
 
 /**
- * Runs the Solicitation Advisor agent on an RFP
- *
- * @param rfpId - The ID of the RFP to analyze
- * @param onStep - Optional callback to receive progress updates
+ * Create Section Review Agent (for re-reviewing a single section)
  */
-export async function runAdvisor(
-  rfpId: string,
-  onStep?: (step: { type: string; content: string }) => void
-): Promise<void> {
-  const agent = createSolicitationAdvisorAgent();
+export function createSectionReviewAgent(sectionId: string, sectionTitle: string) {
+  const toolNode = createToolNodeWithEvents(sectionAgentTools);
+  const sectionNode = createSectionAgentNode(sectionId, sectionTitle);
 
-  // Initial message to start the review
-  const initialMessage = new HumanMessage(
-    `Please review the RFP with ID "${rfpId}". Analyze each section thoroughly and provide recommendations for improvement.`
-  );
+  const workflow = new StateGraph(AgentState)
+    .addNode("section", sectionNode)
+    .addNode("tools", toolNode)
+    .addEdge("__start__", "section")
+    .addConditionalEdges("section", shouldContinue, { tools: "tools", end: "__end__" })
+    .addEdge("tools", "section");
 
-  // Stream the execution to show progress
-  // Increase recursion limit since we need to review multiple sections
-  const stream = await agent.stream(
+  return workflow.compile();
+}
+
+/**
+ * Create Integration Check Agent
+ */
+export function createIntegrationAgent() {
+  const toolNode = createToolNodeWithEvents(integrationAgentTools);
+
+  const workflow = new StateGraph(AgentState)
+    .addNode("integration", integrationNode)
+    .addNode("tools", toolNode)
+    .addEdge("__start__", "integration")
+    .addConditionalEdges("integration", shouldContinue, { tools: "tools", end: "__end__" })
+    .addEdge("tools", "integration");
+
+  return workflow.compile();
+}
+
+/**
+ * Run full RFP review
+ */
+export async function runFullReview(rfpId: string): Promise<void> {
+  emit({ type: "phase", agent: "system", message: "Starting full RFP review" });
+
+  // Phase 1: Orchestrator loads and analyzes full RFP
+  const orchestrator = createFullReviewAgent();
+  await orchestrator.invoke(
     {
-      messages: [initialMessage],
-      rfpId,
-      reviewedSections: [],
-      isComplete: false,
+      messages: [new HumanMessage(`Load and analyze the RFP with ID "${rfpId}". Establish baselines and section dependencies.`)],
+      globalContext: null,
+      sectionReviews: {},
+      crossSectionIssues: [],
+      rfpState: {
+        status: "reviewing",
+        overallScore: 0,
+        totalIssues: 0,
+        highPriorityCount: 0,
+        mediumPriorityCount: 0,
+        lowPriorityCount: 0,
+        lastReviewedAt: new Date().toISOString(),
+        sectionsReviewed: [],
+      },
+      currentOperation: "orchestrator",
     },
-    {
-      streamMode: "updates",
-      recursionLimit: 50,
-    }
+    { recursionLimit: 15 }
   );
 
-  // Process each step
-  for await (const update of stream) {
-    for (const [nodeName, nodeState] of Object.entries(update)) {
-      const state = nodeState as Partial<AgentStateType>;
-
-      if (nodeName === "agent" && state.messages) {
-        const lastMessage = state.messages[state.messages.length - 1];
-        if (lastMessage instanceof AIMessage) {
-          // Report agent thinking/response
-          if (lastMessage.content && typeof lastMessage.content === "string") {
-            onStep?.({ type: "agent", content: lastMessage.content });
-          }
-
-          // Report tool calls
-          if (lastMessage.tool_calls?.length) {
-            for (const toolCall of lastMessage.tool_calls) {
-              onStep?.({
-                type: "tool_call",
-                content: `Calling tool: ${toolCall.name}`,
-              });
-            }
-          }
-        }
-      }
-
-      if (nodeName === "tools" && state.messages) {
-        // Report tool results (summarized)
-        for (const msg of state.messages) {
-          if (msg._getType() === "tool") {
-            const toolMsg = msg as any;
-            const result = JSON.parse(toolMsg.content);
-            if (result.success) {
-              onStep?.({
-                type: "tool_result",
-                content: result.message || `Tool ${toolMsg.name} completed successfully`,
-              });
-            }
-          }
-        }
-      }
-    }
+  // Phase 2: Section agents review each section
+  const context = getStoredContext();
+  if (!context) {
+    emit({ type: "error", agent: "system", message: "Failed to load RFP context" });
+    return;
   }
+
+  for (const section of context.sections) {
+    emit({
+      type: "phase",
+      agent: "section",
+      message: `Starting review of: ${section.title}`,
+      data: { sectionId: section.id },
+    });
+
+    const sectionAgent = createSectionReviewAgent(section.id, section.title);
+    await sectionAgent.invoke(
+      {
+        messages: [],
+        globalContext: context,
+        sectionReviews: {},
+        crossSectionIssues: [],
+        rfpState: { status: "reviewing" } as any,
+        currentOperation: `section:${section.id}`,
+      },
+      { recursionLimit: 15 }
+    );
+
+    emit({
+      type: "section_complete",
+      agent: "section",
+      message: `Completed review of: ${section.title}`,
+      data: { sectionId: section.id, review: getStoredReviews()[section.id] },
+    });
+  }
+
+  // Phase 3: Integration check
+  emit({ type: "phase", agent: "integration", message: "Starting integration check" });
+
+  const integrationAgent = createIntegrationAgent();
+  await integrationAgent.invoke(
+    {
+      messages: [],
+      globalContext: context,
+      sectionReviews: getStoredReviews(),
+      crossSectionIssues: [],
+      rfpState: { status: "reviewing" } as any,
+      currentOperation: "integration",
+    },
+    { recursionLimit: 15 }
+  );
+
+  emit({
+    type: "complete",
+    agent: "system",
+    message: "Full review complete",
+    data: { reviews: getStoredReviews() },
+  });
+}
+
+/**
+ * Re-review a single section after edit
+ */
+export async function reReviewSection(sectionId: string): Promise<void> {
+  const context = getStoredContext();
+  if (!context) {
+    emit({ type: "error", agent: "system", message: "No RFP context available" });
+    return;
+  }
+
+  const section = context.sections.find((s) => s.id === sectionId);
+  if (!section) {
+    emit({ type: "error", agent: "system", message: `Section ${sectionId} not found` });
+    return;
+  }
+
+  emit({
+    type: "phase",
+    agent: "section",
+    message: `Re-reviewing section: ${section.title}`,
+    data: { sectionId },
+  });
+
+  const sectionAgent = createSectionReviewAgent(section.id, section.title);
+  await sectionAgent.invoke(
+    {
+      messages: [],
+      globalContext: context,
+      sectionReviews: {},
+      crossSectionIssues: [],
+      rfpState: { status: "reviewing" } as any,
+      currentOperation: `section:${section.id}`,
+    },
+    { recursionLimit: 15 }
+  );
+
+  emit({
+    type: "section_complete",
+    agent: "section",
+    message: `Re-review complete: ${section.title}`,
+    data: { sectionId, review: getStoredReviews()[sectionId] },
+  });
+}
+
+/**
+ * Run integration check only
+ */
+export async function runIntegrationCheck(): Promise<void> {
+  const context = getStoredContext();
+  if (!context) {
+    emit({ type: "error", agent: "system", message: "No RFP context available" });
+    return;
+  }
+
+  emit({ type: "phase", agent: "integration", message: "Running pre-publish integration check" });
+
+  const integrationAgent = createIntegrationAgent();
+  await integrationAgent.invoke(
+    {
+      messages: [],
+      globalContext: context,
+      sectionReviews: getStoredReviews(),
+      crossSectionIssues: [],
+      rfpState: { status: "reviewing" } as any,
+      currentOperation: "integration",
+    },
+    { recursionLimit: 15 }
+  );
+
+  emit({
+    type: "complete",
+    agent: "integration",
+    message: "Integration check complete",
+  });
 }

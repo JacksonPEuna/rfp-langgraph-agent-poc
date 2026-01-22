@@ -2,19 +2,23 @@
   "name": "rfp-solicitation-advisor",
   "version": "1.0.0",
   "description": "AI Solicitation Advisor using LangGraph to review RFPs and provide section-level recommendations",
-  "main": "dist/index.js",
+  "main": "dist/server.js",
   "type": "module",
   "scripts": {
     "build": "tsc",
-    "start": "node --env-file=.env dist/index.js",
-    "dev": "tsx --env-file=.env src/index.ts"
+    "start": "node --env-file=.env dist/server.js",
+    "dev": "tsx --env-file=.env src/server.ts"
   },
   "dependencies": {
     "@langchain/anthropic": "^0.3.14",
     "@langchain/core": "^0.3.27",
-    "@langchain/langgraph": "^0.2.42"
+    "@langchain/langgraph": "^0.2.42",
+    "cors": "^2.8.5",
+    "express": "^4.21.2"
   },
   "devDependencies": {
+    "@types/cors": "^2.8.17",
+    "@types/express": "^5.0.0",
     "@types/node": "^22.10.5",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2"

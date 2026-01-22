@@ -1,0 +1,874 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AI Solicitation Advisor</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      background: #0f172a;
+      color: #e2e8f0;
+      min-height: 100vh;
+    }
+
+    .container {
+      max-width: 1600px;
+      margin: 0 auto;
+      padding: 20px;
+    }
+
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 20px 0;
+      border-bottom: 1px solid #334155;
+      margin-bottom: 20px;
+    }
+
+    h1 {
+      font-size: 24px;
+      font-weight: 600;
+      color: #f8fafc;
+    }
+
+    .status-badge {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 16px;
+      background: #1e293b;
+      border-radius: 20px;
+      font-size: 14px;
+    }
+
+    .status-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: #64748b;
+    }
+
+    .status-dot.connected {
+      background: #22c55e;
+    }
+
+    .status-dot.running {
+      background: #eab308;
+      animation: pulse 1s infinite;
+    }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.5; }
+    }
+
+    .main-grid {
+      display: grid;
+      grid-template-columns: 300px 1fr 400px;
+      gap: 20px;
+      height: calc(100vh - 140px);
+    }
+
+    .panel {
+      background: #1e293b;
+      border-radius: 12px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .panel-header {
+      padding: 16px;
+      background: #334155;
+      font-weight: 600;
+      font-size: 14px;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .panel-content {
+      flex: 1;
+      overflow-y: auto;
+      padding: 16px;
+    }
+
+    /* RFP Info Panel */
+    .rfp-info {
+      margin-bottom: 20px;
+    }
+
+    .rfp-info h3 {
+      font-size: 16px;
+      margin-bottom: 8px;
+      color: #f8fafc;
+    }
+
+    .rfp-meta {
+      font-size: 13px;
+      color: #94a3b8;
+      margin-bottom: 4px;
+    }
+
+    .section-list {
+      list-style: none;
+    }
+
+    .section-item {
+      padding: 12px;
+      margin-bottom: 8px;
+      background: #0f172a;
+      border-radius: 8px;
+      cursor: pointer;
+      border-left: 3px solid transparent;
+      transition: all 0.2s;
+    }
+
+    .section-item:hover {
+      background: #1e3a5f;
+    }
+
+    .section-item.active {
+      border-left-color: #3b82f6;
+      background: #1e3a5f;
+    }
+
+    .section-item.reviewed {
+      border-left-color: #22c55e;
+    }
+
+    .section-item.reviewing {
+      border-left-color: #eab308;
+    }
+
+    .section-item .title {
+      font-weight: 500;
+      margin-bottom: 4px;
+    }
+
+    .section-item .score {
+      font-size: 12px;
+      color: #94a3b8;
+    }
+
+    /* Main Editor Panel */
+    .editor-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 16px;
+    }
+
+    .editor-title {
+      font-size: 18px;
+      font-weight: 600;
+    }
+
+    .btn {
+      padding: 8px 16px;
+      border: none;
+      border-radius: 6px;
+      font-size: 14px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.2s;
+    }
+
+    .btn-primary {
+      background: #3b82f6;
+      color: white;
+    }
+
+    .btn-primary:hover {
+      background: #2563eb;
+    }
+
+    .btn-secondary {
+      background: #475569;
+      color: white;
+    }
+
+    .btn-secondary:hover {
+      background: #64748b;
+    }
+
+    .btn-warning {
+      background: #eab308;
+      color: #0f172a;
+    }
+
+    .btn:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    .btn-group {
+      display: flex;
+      gap: 8px;
+    }
+
+    textarea.editor {
+      width: 100%;
+      height: 300px;
+      padding: 16px;
+      background: #0f172a;
+      border: 1px solid #334155;
+      border-radius: 8px;
+      color: #e2e8f0;
+      font-family: 'Monaco', 'Consolas', monospace;
+      font-size: 14px;
+      resize: vertical;
+      margin-bottom: 16px;
+    }
+
+    textarea.editor:focus {
+      outline: none;
+      border-color: #3b82f6;
+    }
+
+    /* Recommendations */
+    .recommendations {
+      margin-top: 16px;
+    }
+
+    .recommendation-card {
+      background: #0f172a;
+      border-radius: 8px;
+      padding: 16px;
+      margin-bottom: 12px;
+      border-left: 4px solid #64748b;
+    }
+
+    .recommendation-card.high {
+      border-left-color: #ef4444;
+    }
+
+    .recommendation-card.medium {
+      border-left-color: #eab308;
+    }
+
+    .recommendation-card.low {
+      border-left-color: #22c55e;
+    }
+
+    .recommendation-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 12px;
+    }
+
+    .priority-badge {
+      padding: 4px 8px;
+      border-radius: 4px;
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+    }
+
+    .priority-badge.high {
+      background: #991b1b;
+      color: #fecaca;
+    }
+
+    .priority-badge.medium {
+      background: #854d0e;
+      color: #fef08a;
+    }
+
+    .priority-badge.low {
+      background: #166534;
+      color: #bbf7d0;
+    }
+
+    .score-badge {
+      font-size: 14px;
+      font-weight: 600;
+    }
+
+    .issues-list, .recs-list {
+      margin-top: 12px;
+    }
+
+    .issues-list h4, .recs-list h4 {
+      font-size: 12px;
+      color: #94a3b8;
+      margin-bottom: 8px;
+      text-transform: uppercase;
+    }
+
+    .issues-list li {
+      color: #fca5a5;
+      font-size: 13px;
+      margin-bottom: 4px;
+      padding-left: 16px;
+      position: relative;
+    }
+
+    .issues-list li::before {
+      content: "•";
+      position: absolute;
+      left: 0;
+    }
+
+    .recs-list li {
+      color: #86efac;
+      font-size: 13px;
+      margin-bottom: 4px;
+      padding-left: 16px;
+      position: relative;
+    }
+
+    .recs-list li::before {
+      content: "→";
+      position: absolute;
+      left: 0;
+    }
+
+    /* Activity Log */
+    .activity-log {
+      font-family: 'Monaco', 'Consolas', monospace;
+      font-size: 12px;
+    }
+
+    .log-entry {
+      padding: 8px 12px;
+      margin-bottom: 4px;
+      border-radius: 4px;
+      background: #0f172a;
+    }
+
+    .log-entry.phase {
+      background: #1e3a5f;
+      border-left: 3px solid #3b82f6;
+    }
+
+    .log-entry.tool_call {
+      background: #422006;
+      border-left: 3px solid #f59e0b;
+    }
+
+    .log-entry.tool_result {
+      background: #14532d;
+      border-left: 3px solid #22c55e;
+    }
+
+    .log-entry.error {
+      background: #450a0a;
+      border-left: 3px solid #ef4444;
+    }
+
+    .log-entry.section_complete {
+      background: #0c4a6e;
+      border-left: 3px solid #06b6d4;
+    }
+
+    .log-entry.complete {
+      background: #166534;
+      border-left: 3px solid #4ade80;
+    }
+
+    .log-time {
+      color: #64748b;
+      font-size: 10px;
+      margin-right: 8px;
+    }
+
+    .log-agent {
+      color: #94a3b8;
+      font-weight: 600;
+      margin-right: 8px;
+    }
+
+    .log-agent.orchestrator { color: #a78bfa; }
+    .log-agent.section { color: #38bdf8; }
+    .log-agent.integration { color: #fb923c; }
+    .log-agent.system { color: #94a3b8; }
+
+    /* Summary Stats */
+    .summary-stats {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+
+    .stat-card {
+      background: #0f172a;
+      padding: 16px;
+      border-radius: 8px;
+      text-align: center;
+    }
+
+    .stat-value {
+      font-size: 28px;
+      font-weight: 700;
+      color: #f8fafc;
+    }
+
+    .stat-label {
+      font-size: 12px;
+      color: #94a3b8;
+      text-transform: uppercase;
+      margin-top: 4px;
+    }
+
+    /* Cross-section issues */
+    .cross-section-issue {
+      background: #0f172a;
+      border-radius: 8px;
+      padding: 12px;
+      margin-bottom: 8px;
+      border-left: 4px solid #64748b;
+    }
+
+    .cross-section-issue.critical {
+      border-left-color: #ef4444;
+    }
+
+    .cross-section-issue.warning {
+      border-left-color: #eab308;
+    }
+
+    .cross-section-issue.info {
+      border-left-color: #3b82f6;
+    }
+
+    .issue-sections {
+      font-size: 11px;
+      color: #64748b;
+      margin-top: 8px;
+    }
+
+    /* Empty state */
+    .empty-state {
+      text-align: center;
+      padding: 40px;
+      color: #64748b;
+    }
+
+    .empty-state h3 {
+      margin-bottom: 8px;
+      color: #94a3b8;
+    }
+
+    /* Scrollbar styling */
+    ::-webkit-scrollbar {
+      width: 8px;
+    }
+
+    ::-webkit-scrollbar-track {
+      background: #1e293b;
+    }
+
+    ::-webkit-scrollbar-thumb {
+      background: #475569;
+      border-radius: 4px;
+    }
+
+    ::-webkit-scrollbar-thumb:hover {
+      background: #64748b;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>🎯 AI Solicitation Advisor</h1>
+      <div class="status-badge">
+        <div class="status-dot" id="statusDot"></div>
+        <span id="statusText">Connecting...</span>
+      </div>
+    </header>
+
+    <div class="main-grid">
+      <!-- Left Panel: RFP Sections -->
+      <div class="panel">
+        <div class="panel-header">
+          RFP Sections
+          <button class="btn btn-primary btn-sm" id="startReviewBtn" disabled>Start Review</button>
+        </div>
+        <div class="panel-content">
+          <div class="rfp-info" id="rfpInfo">
+            <div class="empty-state">
+              <h3>No RFP Loaded</h3>
+              <p>Click "Start Review" to begin</p>
+            </div>
+          </div>
+          <ul class="section-list" id="sectionList"></ul>
+        </div>
+      </div>
+
+      <!-- Center Panel: Editor & Recommendations -->
+      <div class="panel">
+        <div class="panel-header">
+          Section Editor
+          <div class="btn-group">
+            <button class="btn btn-secondary" id="saveBtn" disabled>Save & Re-review</button>
+            <button class="btn btn-warning" id="integrationBtn" disabled>Pre-publish Check</button>
+          </div>
+        </div>
+        <div class="panel-content">
+          <div id="editorArea">
+            <div class="empty-state">
+              <h3>Select a Section</h3>
+              <p>Choose a section from the left to view and edit</p>
+            </div>
+          </div>
+          <div class="recommendations" id="recommendationsArea"></div>
+          <div id="crossSectionArea"></div>
+        </div>
+      </div>
+
+      <!-- Right Panel: Agent Activity -->
+      <div class="panel">
+        <div class="panel-header">
+          Agent Activity
+          <button class="btn btn-secondary btn-sm" id="clearLogBtn">Clear</button>
+        </div>
+        <div class="panel-content">
+          <div class="summary-stats" id="summaryStats" style="display: none;">
+            <div class="stat-card">
+              <div class="stat-value" id="avgScore">-</div>
+              <div class="stat-label">Avg Score</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-value" id="sectionsReviewed">0</div>
+              <div class="stat-label">Reviewed</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-value" id="issueCount">0</div>
+              <div class="stat-label">Issues</div>
+            </div>
+          </div>
+          <div class="activity-log" id="activityLog">
+            <div class="empty-state">
+              <h3>No Activity Yet</h3>
+              <p>Agent activity will appear here</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // State
+    let state = {
+      connected: false,
+      running: false,
+      rfpId: 'RFP-2024-001',
+      sections: [],
+      reviews: {},
+      crossSectionIssues: [],
+      selectedSection: null,
+      originalContent: {}
+    };
+
+    // DOM Elements
+    const statusDot = document.getElementById('statusDot');
+    const statusText = document.getElementById('statusText');
+    const startReviewBtn = document.getElementById('startReviewBtn');
+    const saveBtn = document.getElementById('saveBtn');
+    const integrationBtn = document.getElementById('integrationBtn');
+    const clearLogBtn = document.getElementById('clearLogBtn');
+    const rfpInfo = document.getElementById('rfpInfo');
+    const sectionList = document.getElementById('sectionList');
+    const editorArea = document.getElementById('editorArea');
+    const recommendationsArea = document.getElementById('recommendationsArea');
+    const crossSectionArea = document.getElementById('crossSectionArea');
+    const activityLog = document.getElementById('activityLog');
+    const summaryStats = document.getElementById('summaryStats');
+
+    // Initialize SSE connection
+    function connectSSE() {
+      const eventSource = new EventSource('/api/events');
+
+      eventSource.onopen = () => {
+        state.connected = true;
+        updateStatus('Connected', 'connected');
+        startReviewBtn.disabled = false;
+      };
+
+      eventSource.onmessage = (event) => {
+        const data = JSON.parse(event.data);
+        handleEvent(data);
+      };
+
+      eventSource.onerror = () => {
+        state.connected = false;
+        updateStatus('Disconnected', '');
+        setTimeout(connectSSE, 3000);
+      };
+    }
+
+    // Handle incoming events
+    function handleEvent(event) {
+      if (event.type === 'connected') return;
+
+      // Log the event
+      addLogEntry(event);
+
+      // Update state based on event type
+      if (event.type === 'phase') {
+        if (event.message.includes('Starting full RFP review')) {
+          state.running = true;
+          updateStatus('Running', 'running');
+        }
+      }
+
+      if (event.type === 'section_complete' && event.data?.review) {
+        state.reviews[event.data.sectionId] = event.data.review;
+        updateSectionList();
+        if (state.selectedSection === event.data.sectionId) {
+          renderRecommendations(event.data.review);
+        }
+        updateSummary();
+      }
+
+      if (event.type === 'complete') {
+        state.running = false;
+        updateStatus('Complete', 'connected');
+        integrationBtn.disabled = false;
+        fetchState();
+      }
+
+      if (event.type === 'error') {
+        state.running = false;
+        updateStatus('Error', '');
+      }
+    }
+
+    // Update status display
+    function updateStatus(text, className) {
+      statusText.textContent = text;
+      statusDot.className = 'status-dot ' + className;
+    }
+
+    // Add log entry
+    function addLogEntry(event) {
+      const isEmpty = activityLog.querySelector('.empty-state');
+      if (isEmpty) isEmpty.remove();
+
+      const entry = document.createElement('div');
+      entry.className = `log-entry ${event.type}`;
+
+      const time = new Date(event.timestamp || Date.now()).toLocaleTimeString();
+      entry.innerHTML = `
+        <span class="log-time">${time}</span>
+        <span class="log-agent ${event.agent}">[${event.agent}]</span>
+        <span>${event.message}</span>
+      `;
+
+      activityLog.insertBefore(entry, activityLog.firstChild);
+
+      // Keep log manageable
+      while (activityLog.children.length > 100) {
+        activityLog.removeChild(activityLog.lastChild);
+      }
+    }
+
+    // Fetch current state
+    async function fetchState() {
+      const res = await fetch('/api/state');
+      const data = await res.json();
+
+      if (data.context) {
+        state.sections = data.context.sections;
+        state.reviews = data.reviews;
+        state.crossSectionIssues = data.crossSectionIssues;
+
+        renderRfpInfo(data.context);
+        updateSectionList();
+        updateSummary();
+        renderCrossSectionIssues();
+      }
+    }
+
+    // Render RFP info
+    function renderRfpInfo(context) {
+      rfpInfo.innerHTML = `
+        <h3>${context.title}</h3>
+        <p class="rfp-meta">Agency: ${context.agency}</p>
+        <p class="rfp-meta">Sections: ${context.sectionCount}</p>
+        ${context.baselines?.expectedTimeline ? `<p class="rfp-meta">Expected Timeline: ${context.baselines.expectedTimeline}</p>` : ''}
+        ${context.baselines?.expectedTeamSize ? `<p class="rfp-meta">Expected Team: ${context.baselines.expectedTeamSize}</p>` : ''}
+      `;
+    }
+
+    // Update section list
+    function updateSectionList() {
+      sectionList.innerHTML = state.sections.map(section => {
+        const review = state.reviews[section.id];
+        let className = 'section-item';
+        if (state.selectedSection === section.id) className += ' active';
+        if (review) className += ' reviewed';
+
+        return `
+          <li class="${className}" data-id="${section.id}">
+            <div class="title">${section.title}</div>
+            ${review ? `<div class="score">Score: ${review.score}/10 | ${review.priority.toUpperCase()}</div>` : '<div class="score">Not reviewed</div>'}
+          </li>
+        `;
+      }).join('');
+
+      // Add click handlers
+      sectionList.querySelectorAll('.section-item').forEach(item => {
+        item.addEventListener('click', () => selectSection(item.dataset.id));
+      });
+    }
+
+    // Select a section
+    async function selectSection(sectionId) {
+      state.selectedSection = sectionId;
+      updateSectionList();
+
+      // Fetch full RFP to get content
+      const res = await fetch(`/api/rfps/${state.rfpId}`);
+      const data = await res.json();
+      const section = data.rfp.sections.find(s => s.id === sectionId);
+
+      if (section) {
+        state.originalContent[sectionId] = section.content;
+        renderEditor(section);
+        saveBtn.disabled = false;
+      }
+
+      const review = state.reviews[sectionId];
+      if (review) {
+        renderRecommendations(review);
+      } else {
+        recommendationsArea.innerHTML = '';
+      }
+    }
+
+    // Render editor
+    function renderEditor(section) {
+      editorArea.innerHTML = `
+        <div class="editor-header">
+          <span class="editor-title">${section.title}</span>
+        </div>
+        <textarea class="editor" id="contentEditor">${section.content}</textarea>
+      `;
+    }
+
+    // Render recommendations
+    function renderRecommendations(review) {
+      recommendationsArea.innerHTML = `
+        <div class="recommendation-card ${review.priority}">
+          <div class="recommendation-header">
+            <span class="priority-badge ${review.priority}">${review.priority} priority</span>
+            <span class="score-badge">Score: ${review.score}/10</span>
+          </div>
+
+          <div class="issues-list">
+            <h4>Issues Found (${review.issues.length})</h4>
+            <ul>
+              ${review.issues.map(i => `<li>${i}</li>`).join('')}
+            </ul>
+          </div>
+
+          <div class="recs-list">
+            <h4>Recommendations</h4>
+            <ul>
+              ${review.recommendations.map(r => `<li>${r}</li>`).join('')}
+            </ul>
+          </div>
+
+          ${review.crossSectionConcerns?.length ? `
+            <div class="issues-list" style="margin-top: 16px;">
+              <h4>Cross-Section Concerns</h4>
+              <ul>
+                ${review.crossSectionConcerns.map(c => `<li>${c}</li>`).join('')}
+              </ul>
+            </div>
+          ` : ''}
+        </div>
+      `;
+    }
+
+    // Render cross-section issues
+    function renderCrossSectionIssues() {
+      if (!state.crossSectionIssues.length) {
+        crossSectionArea.innerHTML = '';
+        return;
+      }
+
+      crossSectionArea.innerHTML = `
+        <h3 style="margin: 20px 0 12px; font-size: 16px;">Cross-Section Issues</h3>
+        ${state.crossSectionIssues.map(issue => `
+          <div class="cross-section-issue ${issue.severity}">
+            <strong>${issue.severity.toUpperCase()}</strong>: ${issue.issue}
+            <p style="margin-top: 8px; color: #86efac;">→ ${issue.recommendation}</p>
+            <div class="issue-sections">Sections: ${issue.sections.join(', ')}</div>
+          </div>
+        `).join('')}
+      `;
+    }
+
+    // Update summary stats
+    function updateSummary() {
+      const reviews = Object.values(state.reviews);
+      if (reviews.length === 0) {
+        summaryStats.style.display = 'none';
+        return;
+      }
+
+      summaryStats.style.display = 'grid';
+      const avg = reviews.reduce((sum, r) => sum + r.score, 0) / reviews.length;
+      document.getElementById('avgScore').textContent = avg.toFixed(1);
+      document.getElementById('sectionsReviewed').textContent = reviews.length;
+      document.getElementById('issueCount').textContent = reviews.reduce((sum, r) => sum + r.issues.length, 0);
+    }
+
+    // Event handlers
+    startReviewBtn.addEventListener('click', async () => {
+      startReviewBtn.disabled = true;
+      activityLog.innerHTML = '';
+      summaryStats.style.display = 'none';
+      state.reviews = {};
+      state.crossSectionIssues = [];
+
+      await fetch(`/api/review/${state.rfpId}`, { method: 'POST' });
+    });
+
+    saveBtn.addEventListener('click', async () => {
+      if (!state.selectedSection) return;
+      const content = document.getElementById('contentEditor')?.value;
+      if (!content) return;
+
+      saveBtn.disabled = true;
+      await fetch(`/api/sections/${state.selectedSection}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ content })
+      });
+      saveBtn.disabled = false;
+    });
+
+    integrationBtn.addEventListener('click', async () => {
+      integrationBtn.disabled = true;
+      await fetch('/api/integration-check', { method: 'POST' });
+      setTimeout(fetchState, 2000);
+      integrationBtn.disabled = false;
+    });
+
+    clearLogBtn.addEventListener('click', () => {
+      activityLog.innerHTML = '<div class="empty-state"><h3>No Activity Yet</h3><p>Agent activity will appear here</p></div>';
+    });
+
+    // Initialize
+    connectSSE();
+  </script>
+</body>
+</html>
